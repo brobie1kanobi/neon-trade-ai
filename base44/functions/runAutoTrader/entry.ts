@@ -730,6 +730,15 @@ Deno.serve(async (req) => {
       
       // CRITICAL: Remove signals for assets on the AVOID list
       const beforeCount = signals.length;
+      // A buy signal that meets the user's execution threshold overrides the
+      // news-based avoid list — the live indicators + AI prediction are the decision.
+      const avoidThr = typeof settings.auto_execute_threshold === 'number' ? settings.auto_execute_threshold : 999;
+      const isStrongBuySig = (s) => ['buy', 'strong_buy'].includes(String(s.signal_type || '').toLowerCase()) && Number(s.confidence_score || 0) >= avoidThr;
+      const overridden = signals.filter(s => avoidList.includes(String(s.asset_symbol || '').toUpperCase()) && isStrongBuySig(s)).map(s => String(s.asset_symbol).toUpperCase());
+      if (overridden.length) {
+        avoidList = avoidList.filter(s => !overridden.includes(s));
+        log('Avoid list overridden by qualifying buy signals', { symbols: overridden });
+      }
       signals = signals.filter(s => {
         const sym = String(s.asset_symbol || '').toUpperCase();
         if (avoidList.includes(sym)) {
@@ -895,7 +904,15 @@ Deno.serve(async (req) => {
           // never blocks a trade whose whole target is only a few percent.
           targetGainPct: typeof settings.gain_margin === 'number' ? settings.gain_margin : 3
         });
-        if (!entry.at_ideal_entry) {
+        // Momentum entries (confirmed breakout or AI-predicted up-move) buy the move
+        // itself; waiting for a pullback to the 24h open would miss it. The 24h
+        // anti-pump caps above still apply.
+        let sigMetaForEntry = {};
+        try { sigMetaForEntry = JSON.parse(sig.metadata_json || '{}'); } catch (_e) {}
+        const isMomentumEntry = sigMetaForEntry?.indicators?.regime === 'breakout_up' || sigMetaForEntry?.promoted_by === 'ai_prediction';
+        if (!entry.at_ideal_entry && isMomentumEntry) {
+          log(`ENTRY GATE: ${symbol} is a momentum entry — buying at market ($${price}) instead of waiting for $${entry.ideal_entry_price.toFixed(6)}`);
+        } else if (!entry.at_ideal_entry) {
           log(`ENTRY GATE: Skipping ${symbol} — $${price} above ideal buy-in $${entry.ideal_entry_price.toFixed(6)} (needs -${entry.entry_gap_pct.toFixed(2)}%)`);
           continue;
         }

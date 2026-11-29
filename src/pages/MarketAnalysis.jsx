@@ -260,7 +260,7 @@ function MarketSentimentCard({ intelligence, fearGreedData }) {
           <div>
               <p className="text-xs mb-1" style={{ color: 'var(--text-secondary)' }}>Best Opportunities</p>
               <div className="flex flex-wrap gap-1">
-                {intelligence.best_opportunities.slice(0, 3).map((sym, idx) =>
+                {intelligence.best_opportunities.map((sym, idx) =>
               <Badge key={idx} className="bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400">
                     {sym}
                   </Badge>

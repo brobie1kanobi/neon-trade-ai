@@ -74,15 +74,24 @@ function volumeRatio(v: number[], n = 20) {
 }
 
 // ───────────── scoring (each -100..+100) ─────────────
-function scoreRSI(x: number) { return x < 25 ? 80 : x < 35 ? 50 : x < 45 ? 20 : x < 55 ? 0 : x < 65 ? -15 : x < 75 ? -40 : -70; }
+// Regime-aware: in a confirmed breakout, a firm RSI / upper-band ride is
+// momentum confirmation, not "overbought" (and mirrored for breakdowns).
+// Without this, every real upward move scored as a sell and netted to hold.
+function scoreRSI(x: number, regime = 'range') {
+  if (regime === 'breakout_up' && x >= 50 && x < 75) return 15;
+  if (regime === 'breakdown' && x <= 50 && x > 25) return -15;
+  return x < 25 ? 80 : x < 35 ? 50 : x < 45 ? 20 : x < 55 ? 0 : x < 65 ? -15 : x < 75 ? -40 : -70;
+}
 function scoreMACD(m: any) {
   // 0.1% of price histogram ≈ 30 points; capped at ±60. Line side adds ±10.
   let s = clamp((m.histPct / 0.1) * 30, -60, 60);
   if (Math.abs(m.linePct) > 0.05) s += m.linePct > 0 ? 10 : -10;
   return Math.round(clamp(s, -100, 100));
 }
-function scoreBB(b: any) {
+function scoreBB(b: any, regime = 'range') {
   const p = b.percentB;
+  if (regime === 'breakout_up' && p >= 0.6 && p < 1.25) return 25;
+  if (regime === 'breakdown' && p <= 0.4 && p > -0.25) return -25;
   let s = p < 0.05 ? 70 : p < 0.2 ? 40 : p < 0.4 ? 15 : p < 0.6 ? 0 : p < 0.8 ? -15 : p < 0.95 ? -40 : -70;
   if (b.bandwidth < 3 && s !== 0) s += s > 0 ? 10 : -10;
   return clamp(s, -100, 100);
@@ -180,9 +189,20 @@ function evaluate(sym: string, d: any, ctx: any) {
   const ind: any = {}, scores: any = {}, weights: any = {};
   if (t1 && t1.closes.length >= 50) {
     const c = t1.closes;
-    if (strategies.rsi) { ind.rsi = rsi(c); if (ind.rsi != null) { scores.rsi = scoreRSI(ind.rsi); weights.rsi = 20; } }
-    if (strategies.macd) { ind.macd = macd(c); if (ind.macd) { scores.macd = scoreMACD(ind.macd); weights.macd = 20; } }
-    if (strategies.bollinger) { ind.bollinger = bollinger(c); if (ind.bollinger) { scores.bollinger = scoreBB(ind.bollinger); weights.bollinger = 15; } }
+    const chg = (back: number) => { const p = c[c.length - 1 - back]; return p > 0 ? ((c[c.length - 1] - p) / p) * 100 : 0; };
+    ind.change_4h = r2(chg(4)); ind.change_12h = r2(chg(12));
+    const m0 = macd(c), r0 = rsi(c);
+    const regime = m0 && r0 != null
+      // The histogram leads; the MACD line lags a recovery, so it isn't required.
+      ? (m0.histPct > 0 && ind.change_4h > 0.3 && r0 < 75 ? 'breakout_up'
+        : m0.histPct < 0 && ind.change_4h < -0.3 && r0 > 25 ? 'breakdown' : 'range')
+      : 'range';
+    ind.regime = regime;
+    if (strategies.rsi) { ind.rsi = r0; if (ind.rsi != null) { scores.rsi = scoreRSI(ind.rsi, regime); weights.rsi = 20; } }
+    if (strategies.macd) { ind.macd = m0; if (ind.macd) { scores.macd = scoreMACD(ind.macd); weights.macd = 20; } }
+    if (strategies.bollinger) { ind.bollinger = bollinger(c); if (ind.bollinger) { scores.bollinger = scoreBB(ind.bollinger, regime); weights.bollinger = 15; } }
+    // Price momentum (4h/12h move) — always on, so a real move is never invisible.
+    scores.momentum = Math.round(clamp(ind.change_4h * 15 + ind.change_12h * 8, -60, 60)); weights.momentum = 20;
     if (strategies.volume) {
       ind.volume_ratio = volumeRatio(t1.volumes);
       if (ind.volume_ratio != null) { scores.volume = scoreVolume(ind.volume_ratio, c[c.length - 1] - c[c.length - 2]); weights.volume = 10; }
@@ -195,7 +215,7 @@ function evaluate(sym: string, d: any, ctx: any) {
   }
   if (strategies.sentiment && sentimentScore != null) { scores.sentiment = clamp(sentimentScore - 50, -50, 50); weights.sentiment = 10; }
   if (strategies.history) { const h = history[sym] || { wins: 0, total: 0 }; ind.history = h; scores.history = scoreHistory(h.wins, h.total); weights.history = 10; }
-  const technicalCount = ['rsi', 'macd', 'bollinger', 'trend', 'volume'].filter(k => scores[k] != null).length;
+  const technicalCount = ['rsi', 'macd', 'bollinger', 'trend', 'volume', 'momentum'].filter(k => scores[k] != null).length;
   if (issues.length === 0 && technicalCount < 3) issues.push('fewer than 3 technical strategies available');
 
   const totalW = Object.values(weights).reduce((a: number, b: any) => a + b, 0) as number;
@@ -234,6 +254,7 @@ function evaluate(sym: string, d: any, ctx: any) {
   if (scores.macd != null) parts.push(`MACD=${sgn(ind.macd.histPct)}${ind.macd.histPct.toFixed(3)}(${sgn(scores.macd)}${scores.macd})`);
   if (scores.bollinger != null) parts.push(`BB%B=${ind.bollinger.percentB.toFixed(2)}(${sgn(scores.bollinger)}${scores.bollinger})`);
   if (scores.trend != null) parts.push(`Trend(${sgn(scores.trend)}${scores.trend})`);
+  if (scores.momentum != null) parts.push(`Mom=4h ${sgn(ind.change_4h)}${ind.change_4h}%/12h ${sgn(ind.change_12h)}${ind.change_12h}%(${sgn(scores.momentum)}${scores.momentum})${ind.regime !== 'range' ? ` [${ind.regime}]` : ''}`);
   if (scores.volume != null) parts.push(`Vol=${ind.volume_ratio.toFixed(1)}x(${sgn(scores.volume)}${scores.volume})`);
   if (scores.sentiment != null) parts.push(`Sent=${scores.sentiment}(Fear & Greed index ${sentimentScore})`);
   if (scores.history != null) parts.push(`Hist(${sgn(scores.history)}${scores.history})`);
@@ -253,6 +274,30 @@ function evaluate(sym: string, d: any, ctx: any) {
       strategies_used: Object.keys(scores), user_margins: ctx.margins, history_mode: ctx.mode
     }
   };
+}
+
+// AI move prediction feeds the decision (the original prediction-driven flow):
+// a predicted up-move ≥1% on non-bearish indicators becomes a buy, and an
+// existing buy gains confidence from a predicted up-move.
+const PRED_BUY_MIN = 1.0;
+function applyPrediction(ev: any, pred: any, d: any) {
+  const move = Number(pred?.predicted_move_pct || 0);
+  const composite = Number(ev.meta.composite || 0);
+  if (ev.meta.data_status !== 'complete' || !(move > 0)) return;
+  const buyish = ev.action === 'buy' || ev.action === 'strong_buy';
+  if (buyish) {
+    const add = Math.min(10, Math.round(move * 3));
+    ev.confidence = Math.min(95, ev.confidence + add);
+    ev.reasoning += ` | AI predicts +${move}% (${pred.timing_window}) → confidence +${add}`;
+    return;
+  }
+  if (ev.action !== 'hold' || move < PRED_BUY_MIN || composite < 0 || Number(d?.change24h || 0) > 6) return;
+  ev.action = move >= 2.5 && composite >= 15 ? 'strong_buy' : 'buy';
+  ev.confidence = Math.round(clamp(55 + move * 5 + composite * 0.3, 55, 85));
+  ev.momentum = move >= 2.5 ? 'strong' : 'moderate';
+  ev.reasoning += ` | AI predicts +${move}% (${pred.timing_window}) with non-bearish indicators → ${ev.action}`;
+  ev.meta.promoted_by = 'ai_prediction';
+  ev.meta.non_actionable_reason = null;
 }
 
 // ───────────── reads ─────────────
@@ -361,6 +406,7 @@ export async function runCanonicalPipeline(base44: any, user: any, opts: { symbo
     const ev = evals[sym];
     const pred = predictions[sym];
     ev.meta.prediction = pred;
+    applyPrediction(ev, pred, data[sym]);
     const price = data[sym].price;
     const payload: any = {
       asset_symbol: sym, asset_type: 'crypto', timeframe: '1h', signal_type: ev.action, confidence_score: ev.confidence,

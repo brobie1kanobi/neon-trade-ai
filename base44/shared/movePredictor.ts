@@ -63,7 +63,7 @@ BTC momentum: ${btc ? `1h ${btc.pct1h}%, 4h ${btc.pct4h}%, ${btc.trend}` : 'unkn
 ${usable.map(it => assetLine(it.sym, it.d, it.meta, it.action)).join('\n')}
 
 For each asset return: symbol, predicted_direction ("up"|"down"), predicted_move_pct (SIGNED expected % move: positive for up, negative for down; realistic for the asset's volatility; NEVER 0), timing_window ("1h"|"2h"|"4h"|"6h"), and analysis.
-analysis = 2-3 sentences UNIQUE to that asset: cite its actual numbers (RSI value and what it means, MACD histogram direction, where price sits in its Bollinger band, volume vs average, recent 1h/4h/24h moves, BTC influence), state what would have to change for a trade (e.g. "a push above the upper band on rising volume"). Do NOT contradict the given decision and do NOT reuse the same wording across assets. JSON only.`;
+analysis = 2-3 sentences UNIQUE to that asset: cite its actual numbers (RSI value and what it means, MACD histogram direction, where price sits in its Bollinger band, volume vs average, recent 1h/4h/24h moves, BTC influence), state what would have to change for a trade (e.g. "a push above the upper band on rising volume"). The given decision is the indicator-only read — predict INDEPENDENTLY from the price action (a strong 4h/12h move with rising MACD is a real up-move even if RSI looks firm), and do NOT reuse the same wording across assets. JSON only.`;
 
   try {
     const res = await Promise.race([

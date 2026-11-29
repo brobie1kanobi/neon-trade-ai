@@ -59,12 +59,30 @@ function intelFromRecord(c: any) {
   };
 }
 
+// Every live buy signal is an opportunity and never on the avoid list.
+function reconcilePicks(mi: any, recs: any[]) {
+  const buys = recs.filter(r => (r.optimal_action === 'buy' || r.optimal_action === 'strong_buy') && r.analysis_status === 'complete').map(r => r.symbol);
+  const before = JSON.stringify([mi.best_opportunities, mi.avoid_list]);
+  mi.best_opportunities = [...new Set([...buys, ...(mi.best_opportunities || [])])];
+  mi.avoid_list = (mi.avoid_list || []).filter((s: string) => !buys.includes(s));
+  return before !== JSON.stringify([mi.best_opportunities, mi.avoid_list]);
+}
+
 async function getMarketIntel(base44: any, recs: any[], fearGreed: number | null) {
   const rows = await base44.asServiceRole.entities.MarketIntelligenceCache.filter({ cache_key: CACHE_KEY }).catch(() => []);
   const nowIso = new Date().toISOString();
   const valid = rows.filter((r: any) => !r.expires_at || r.expires_at > nowIso)
     .sort((a: any, b: any) => String(b.cached_at || '').localeCompare(String(a.cached_at || '')));
-  if (valid[0]) return { ...intelFromRecord(valid[0]), intel_source: 'cache' };
+  if (valid[0]) {
+    const cached = intelFromRecord(valid[0]);
+    if (reconcilePicks(cached.market_intelligence, recs)) {
+      await base44.asServiceRole.entities.MarketIntelligenceCache.update(valid[0].id, {
+        best_opportunities_json: JSON.stringify(cached.market_intelligence.best_opportunities),
+        avoid_list_json: JSON.stringify(cached.market_intelligence.avoid_list)
+      }).catch(() => {});
+    }
+    return { ...cached, intel_source: 'cache' };
+  }
 
   const lines = recs.map(r => `- ${r.symbol}: $${r.current_price}, 24h ${r.current_24h_change.toFixed(2)}%, technical signal ${r.optimal_action} (${r.confidence_score}%)`).join('\n');
   let payload: any = null, source = 'llm', ttlMs = 2 * 60 * 60 * 1000;
@@ -111,6 +129,8 @@ async function getMarketIntel(base44: any, recs: any[], fearGreed: number | null
   const opp = splitPicks(mi.best_opportunities || [], 'Watch');
   const avd = splitPicks(mi.avoid_list || [], 'Avoid');
   mi.best_opportunities = opp.symbols; mi.avoid_list = avd.symbols;
+  reconcilePicks(mi, recs);
+  opp.symbols = mi.best_opportunities; avd.symbols = mi.avoid_list;
   payload.watch_avoid_notes = [...opp.notes, ...avd.notes];
   const record = {
     cache_key: CACHE_KEY, symbols_json: JSON.stringify(recs.map(r => r.symbol).sort()),
