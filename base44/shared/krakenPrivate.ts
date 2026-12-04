@@ -4,6 +4,8 @@
  * through exactly the same code path (Kraken is the source of truth).
  */
 
+import { parseKrakenResponse } from './krakenResponse.ts';
+
 const KRAKEN_API_URL = 'https://api.kraken.com';
 const API_TIMEOUT = 15000;
 
@@ -53,7 +55,7 @@ export async function callKrakenPrivate(apiKey, apiSecret, endpoint, data = {}) 
       signal: controller.signal
     });
     clearTimeout(timeoutId);
-    return await response.json();
+    return await parseKrakenResponse(response);
   } catch (fetchError) {
     clearTimeout(timeoutId);
     throw fetchError;

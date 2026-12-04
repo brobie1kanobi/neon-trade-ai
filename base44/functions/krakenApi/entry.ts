@@ -1,4 +1,5 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.20';
+import { parseKrakenResponse, isTransientKrakenError } from '../../shared/krakenResponse.ts';
 
 /**
  * Kraken API Proxy - Secrets-based version (no DB-stored keys)
@@ -135,7 +136,7 @@ async function callKraken(apiKey, apiSecret, endpoint, data = {}, retryCount = 0
         signal: controller.signal
       });
       clearTimeout(timeoutId);
-      const result = await response.json();
+      const result = await parseKrakenResponse(response);
       if (result.error?.length > 0) {
         const errorMsg = result.error.join(', ');
         if ((/rate limit/i.test(errorMsg) || /EAPI:Rate limit exceeded/i.test(errorMsg)) && retryCount < MAX_NONCE_RETRIES) {
@@ -157,6 +158,11 @@ async function callKraken(apiKey, apiSecret, endpoint, data = {}, retryCount = 0
     } catch (e) {
       clearTimeout(timeoutId);
       if (e.name === 'AbortError') throw new Error('Kraken API timeout');
+      // Kraken/Cloudflare outage page (e.g. "error code: 526"): one paced retry.
+      if (e?.transient && retryCount < 1) {
+        await new Promise(r => setTimeout(r, 2000));
+        return callKraken(apiKey, apiSecret, endpoint, data, retryCount + 1);
+      }
       throw e;
     }
   })();
@@ -512,6 +518,10 @@ Deno.serve(async (req) => {
       if (staleShared) {
         return Response.json({ ...staleShared, cached: 'stale', kraken_backoff: true }, { status: 200 });
       }
+    }
+    // Kraken briefly unreachable: keep showing the last good snapshot instead of $0.
+    if (isTransientKrakenError(msg) && staleShared) {
+      return Response.json({ ...staleShared, cached: 'stale', kraken_unavailable: true }, { status: 200 });
     }
     return Response.json({ error: msg, success: false, connected: false }, { status: 200 });
   }

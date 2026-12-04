@@ -4,6 +4,7 @@ import { pickSignalPerSymbol, tradeReadiness, isCanonicalSignal, REQUIRE_CANONIC
 import { checkOpenPosition, repairMissingBracket } from '../../shared/positionGuard.ts';
 import { claimBuy, releaseClaim } from '../../shared/buyClaim.ts';
 import { tradeLockedUntil } from '../../shared/tradeLockout.ts';
+import { isTransientKrakenError } from '../../shared/krakenResponse.ts';
 import { getMinOrderSizes, FALLBACK_MIN_ORDER_SIZES } from '../../shared/krakenMinimums.ts';
 
 /**
@@ -650,7 +651,20 @@ Deno.serve(async (req) => {
     try {
       const records = await base44.asServiceRole.entities.SystemHealth.filter({});
       // Only block trading on TRADING-CRITICAL components — not auxiliary services like supabase_sync
-      const tradingCritical = records.filter(r => ['kraken_api', 'kraken_ws', 'auto_trader'].includes(r.component));
+      let tradingCritical = records.filter(r => ['kraken_api', 'kraken_ws', 'auto_trader'].includes(r.component));
+      // SELF-HEAL: a pause clears itself after 15 quiet minutes (no new errors), so a
+      // short Kraken outage can never leave trading stuck off until someone resets it.
+      const HEAL_AFTER_MS = 15 * 60000;
+      for (const r of tradingCritical) {
+        if (!(r.is_auto_paused || r.status === 'unhealthy')) continue;
+        const lastErr = new Date(r.last_error_at || r.updated_date || 0).getTime();
+        if (Date.now() - lastErr < HEAL_AFTER_MS) continue;
+        await base44.asServiceRole.entities.SystemHealth.update(r.id, {
+          status: 'healthy', is_auto_paused: false, pause_reason: null, error_count_1h: 0
+        });
+        log(`SELF-HEAL: resumed ${r.component} — no errors for ${Math.round((Date.now() - lastErr) / 60000)} min`);
+        r.is_auto_paused = false; r.status = 'healthy';
+      }
       const anyPaused = tradingCritical.some(r => r.is_auto_paused);
       const anyUnhealthy = tradingCritical.some(r => r.status === 'unhealthy');
       const anyDegraded = tradingCritical.some(r => r.status === 'degraded');
@@ -1659,7 +1673,7 @@ Deno.serve(async (req) => {
           // them here avoids a pointless cross-function call per failed order.
           const isValidationError = /minimum not met|EGeneral:Invalid arguments|volume minimum|invalid volume|EOrder:Invalid volume|insufficient funds|EOrder:Insufficient|invalid price|EOrder:Invalid price|too small|below minimum|order size|unknown order|EOrder:Unknown|lockout|unknown key|rate limit|too many requests/i.test(errMsg);
           
-          if (!isValidationError) {
+          if (!isValidationError && !isTransientKrakenError(errMsg)) {
             try {
               await base44.functions.invoke('systemHealthMonitor', {
                 action: 'recordError',

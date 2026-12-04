@@ -1,5 +1,6 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.20';
 import { getMinOrderSizes } from '../../shared/krakenMinimums.ts';
+import { parseKrakenResponse } from '../../shared/krakenResponse.ts';
 import { tradeLockedUntil, setTradeLockout, isLockoutError, lockoutMessage } from '../../shared/tradeLockout.ts';
 
 /**
@@ -857,7 +858,7 @@ async function tradeKeyRest(endpoint, params) {
     },
     body: postData
   });
-  const result = await response.json();
+  const result = await parseKrakenResponse(response);
   if (result.error?.length > 0) {
     throw new Error(result.error.join(', '));
   }

@@ -1,4 +1,5 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.6';
+import { isTransientKrakenError } from '../../shared/krakenResponse.ts';
 
 /**
  * SYSTEM HEALTH MONITOR
@@ -33,7 +34,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * visibility, but they never increment the blocking counters or pause trading.
  */
 function isTransientError(message) {
-  return /lockout|unknown key|rate limit|too many requests|429|timeout/i.test(String(message || ''));
+  return isTransientKrakenError(message);
 }
 
 /** Parse metrics_json safely. */
