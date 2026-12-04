@@ -213,6 +213,7 @@ const STALE_BALANCE_MAX_MS = 6 * 60 * 60 * 1000;
 
 Deno.serve(async (req) => {
   let staleShared = null;
+  let staleAny = null; // last verified snapshot of any age — only used while Kraken is unreachable
   let sharedSetLockout = null;
   try {
     const base44 = createClientFromRequest(req);
@@ -256,7 +257,10 @@ Deno.serve(async (req) => {
 
     // Serve a cached response for read endpoints when still fresh.
     // Cache is per-user + per-payload so different requests don't collide.
-    const cacheKeyFor = (act) => `${user.email}|${act}|${JSON.stringify(payload || {})}`;
+    // bypassCache only changes HOW we read, not WHAT — keep it out of the key so
+    // bypassing and normal callers share one last-known-good snapshot.
+    const { bypassCache: _bc, ...keyPayload } = payload || {};
+    const cacheKeyFor = (act) => `${user.email}|${act}|${JSON.stringify(keyPayload)}`;
     const getCached = (act) => {
       const ttl = RESPONSE_TTL[act];
       if (!ttl) return null;
@@ -326,6 +330,7 @@ Deno.serve(async (req) => {
         const age = Date.now() - new Date(hit.data.fetched_at || 0).getTime();
         // It is only ever served while Kraken is unreachable/cooling down.
         if (action !== 'getExtendedBalance' || age < STALE_BALANCE_MAX_MS) staleShared = hit.data;
+        staleAny = hit.data;
       }
 
       // If Kraken recently rate-limited/locked us out, do NOT call it again —
@@ -520,8 +525,8 @@ Deno.serve(async (req) => {
       }
     }
     // Kraken briefly unreachable: keep showing the last good snapshot instead of $0.
-    if (isTransientKrakenError(msg) && staleShared) {
-      return Response.json({ ...staleShared, cached: 'stale', kraken_unavailable: true }, { status: 200 });
+    if (isTransientKrakenError(msg) && (staleShared || staleAny)) {
+      return Response.json({ ...(staleShared || staleAny), cached: 'stale', kraken_unavailable: true }, { status: 200 });
     }
     return Response.json({ error: msg, success: false, connected: false }, { status: 200 });
   }
