@@ -142,7 +142,8 @@ async function fetchOHLC(pair: string, interval: number) {
     catch (e) { if (attempt >= 2) throw e; await new Promise(r => setTimeout(r, 800 * (attempt + 1))); }
   }
   const key = Object.keys(j.result || {}).find(k => k !== 'last');
-  const candles = (j?.result?.[key as string] || []).slice(0, -1); // drop the in-progress candle
+  const all = j?.result?.[key as string] || [];
+  const candles = all.slice(0, -1); // drop the in-progress candle
   return {
     closes: candles.map((c: any) => parseFloat(c[4])),
     volumes: candles.map((c: any) => parseFloat(c[6])),
