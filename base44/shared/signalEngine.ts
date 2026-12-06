@@ -16,6 +16,7 @@
 //   and data_status 'incomplete' — never a heuristic buy.
 import { PIPELINE_ID, signalMeta, isCanonicalSignal } from './signalSelect.ts';
 import { predictMoves } from './movePredictor.ts';
+import { krakenGate, krakenFailed, isKrakenBlockError } from './krakenCircuit.ts';
 
 export const PIPELINE_VERSION = 'unified_v1.0';
 export const SIGNAL_TTL_MS = 75 * 60 * 1000;
@@ -139,7 +140,8 @@ async function fetchOHLC(pair: string, interval: number) {
   let j: any;
   for (let attempt = 0; ; attempt++) {
     try { j = await getJson(`https://api.kraken.com/0/public/OHLC?pair=${pair}&interval=${interval}`); break; }
-    catch (e) { if (attempt >= 2) throw e; await new Promise(r => setTimeout(r, 800 * (attempt + 1))); }
+    // Never retry an outage/block reply — repeated failures keep Kraken's block alive.
+    catch (e) { if (attempt >= 2 || isKrakenBlockError((e as Error).message)) throw e; await new Promise(r => setTimeout(r, 800 * (attempt + 1))); }
   }
   const key = Object.keys(j.result || {}).find(k => k !== 'last');
   const all = j?.result?.[key as string] || [];
@@ -350,6 +352,15 @@ export async function runCanonicalPipeline(base44: any, user: any, opts: { symbo
   const isSim = settings.sim_trading_mode !== false;
   const mode = isSim ? 'sim' : 'live';
 
+  // CIRCUIT BREAKER: while Kraken is blocking us, skip the run entirely and keep
+  // the existing signals (they expire on their own) instead of firing ~20 requests.
+  const skipped = (paused_until: string | null, why: string) => {
+    console.warn(`[signalEngine] Skipped — ${why}`);
+    return { signals: [], summary: { pipeline: PIPELINE_ID, skipped: true, reason: why, paused_until, analyzed: 0, saved: 0, complete: 0, incomplete: 0, actionable: 0, competing_retired: 0, mode } };
+  };
+  const gate = await krakenGate(base44);
+  if (gate.blockedUntil) return skipped(gate.blockedUntil, `Kraken unreachable, calls paused until ${gate.blockedUntil}`);
+
   // Market data — ticker + candles, fetched in small parallel batches.
   const data: Record<string, any> = {};
   for (const s of symbols) data[s] = { price: 0, change24h: 0 };
@@ -361,7 +372,12 @@ export async function runCanonicalPipeline(base44: any, user: any, opts: { symbo
       const p = parseFloat(t.c?.[0] || '0'), o = parseFloat(t.o || '0');
       data[s] = { price: p, change24h: o > 0 ? ((p - o) / o) * 100 : 0 };
     }
-  } catch (e) { console.warn('[signalEngine] ticker failed:', (e as Error).message); }
+  } catch (e) {
+    const msg = (e as Error).message;
+    console.warn('[signalEngine] ticker failed:', msg);
+    // Blocked: stop here instead of sending ~20 more requests that will fail too.
+    if (isKrakenBlockError(msg)) { await krakenFailed(base44, msg); return skipped(null, `Kraken unreachable (${msg})`); }
+  }
   const jobs: any[] = [{ sym: 'BTC', iv: 5 }];
   for (const s of symbols) { jobs.push({ sym: s, iv: 60 }); if (strategies.trend) jobs.push({ sym: s, iv: 240 }); }
   const results = await inBatches(jobs, 4, (j) => fetchOHLC(KRAKEN_PAIR_MAP[j.sym], j.iv));

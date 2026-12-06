@@ -2,6 +2,7 @@ import { createClientFromRequest } from 'npm:@base44/sdk@0.8.20';
 import { getMinOrderSizes } from '../../shared/krakenMinimums.ts';
 import { parseKrakenResponse } from '../../shared/krakenResponse.ts';
 import { tradeLockedUntil, setTradeLockout, isLockoutError, lockoutMessage } from '../../shared/tradeLockout.ts';
+import { krakenPausedUntil, krakenFailed, isKrakenBlockError } from '../../shared/krakenCircuit.ts';
 
 /**
  * Kraken Trade Executor - COMPLETE WebSocket v2 Trading Implementation
@@ -1018,6 +1019,11 @@ Deno.serve(async (req) => {
     if (lockedUntil) {
       return Response.json({ success: false, error: lockoutMessage(lockedUntil), kraken_backoff: true, locked_until: lockedUntil }, { status: 200 });
     }
+    // Shared circuit breaker: Kraken is blocking the app's requests — fail fast.
+    const pausedUntil = await krakenPausedUntil(base44);
+    if (pausedUntil) {
+      return Response.json({ success: false, error: `Kraken unreachable — orders paused until ${pausedUntil}`, kraken_unavailable: true, kraken_paused_until: pausedUntil }, { status: 200 });
+    }
 
     // Get Kraken connection
     // Secrets-based credentials; presence validated when requesting WS token
@@ -1755,6 +1761,11 @@ Deno.serve(async (req) => {
 
   } catch (error) {
     console.error('[krakenTrade] ❌ Error:', error.message);
+
+    // Outage/block reply: pause every Kraken caller app-wide.
+    if (isKrakenBlockError(error.message)) {
+      try { await krakenFailed(createClientFromRequest(req), error.message); } catch (_e) {}
+    }
 
     // Start the shared cooldown so background callers stop renewing the lockout.
     if (isLockoutError(error.message)) {

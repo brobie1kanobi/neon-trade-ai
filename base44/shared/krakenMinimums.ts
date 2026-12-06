@@ -52,7 +52,10 @@ export async function getMinOrderSizes(): Promise<Record<string, number>> {
     cachedAt = Date.now();
     return cached;
   } catch (_e) {
-    return cached || FALLBACK_MIN_ORDER_SIZES;
+    // Don't re-ask on every call while Kraken is unreachable — try again in 1 hour.
+    cached = cached || FALLBACK_MIN_ORDER_SIZES;
+    cachedAt = Date.now() - CACHE_MS + 3600000;
+    return cached;
   } finally {
     clearTimeout(timer);
   }

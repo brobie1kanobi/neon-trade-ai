@@ -1,6 +1,7 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.25';
 import { evaluateProfitLock } from '../../shared/profitLock.ts';
 import { getMinOrderSizes, FALLBACK_MIN_ORDER_SIZES } from '../../shared/krakenMinimums.ts';
+import { krakenPausedUntil } from '../../shared/krakenCircuit.ts';
 
 /**
  * Server-side TP/SL Monitor - runs as a scheduled automation (hourly)
@@ -113,6 +114,9 @@ Deno.serve(async (req) => {
     const user = await base44.auth.me();
     if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
     if (user.role !== 'admin') return Response.json({ error: 'Forbidden' }, { status: 403 });
+    // CIRCUIT BREAKER: no price checks or sells while Kraken is blocking the app.
+    const pausedUntil = await krakenPausedUntil(base44);
+    if (pausedUntil) return Response.json({ success: true, message: `Kraken unreachable — monitor paused until ${pausedUntil}`, kraken_paused_until: pausedUntil });
     MIN_ORDER_SIZES = await getMinOrderSizes();
 
     // 1. Fetch all active conditional orders

@@ -1,5 +1,6 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.20';
 import { parseKrakenResponse, isTransientKrakenError } from '../../shared/krakenResponse.ts';
+import { krakenGate, krakenFailed, krakenRecovered, isKrakenBlockError } from '../../shared/krakenCircuit.ts';
 
 /**
  * Kraken API Proxy - Secrets-based version (no DB-stored keys)
@@ -158,11 +159,8 @@ async function callKraken(apiKey, apiSecret, endpoint, data = {}, retryCount = 0
     } catch (e) {
       clearTimeout(timeoutId);
       if (e.name === 'AbortError') throw new Error('Kraken API timeout');
-      // Kraken/Cloudflare outage page (e.g. "error code: 526"): one paced retry.
-      if (e?.transient && retryCount < 1) {
-        await new Promise(r => setTimeout(r, 2000));
-        return callKraken(apiKey, apiSecret, endpoint, data, retryCount + 1);
-      }
+      // Outage/block page (e.g. "error code: 526"): no retry — retrying is what
+      // keeps Kraken's block alive. The shared circuit breaker pauses all calls.
       throw e;
     }
   })();
@@ -215,8 +213,10 @@ Deno.serve(async (req) => {
   let staleShared = null;
   let staleAny = null; // last verified snapshot of any age — only used while Kraken is unreachable
   let sharedSetLockout = null;
+  let circuitClient = null;
   try {
     const base44 = createClientFromRequest(req);
+    circuitClient = base44;
 
     let body = {};
     try { body = await req.json(); } catch (_) {}
@@ -344,10 +344,25 @@ Deno.serve(async (req) => {
       }
     }
 
+    // CIRCUIT BREAKER: while Kraken is blocking us, don't call it at all —
+    // serve the last verified snapshot so the UI keeps showing balances.
+    const gate = await krakenGate(base44);
+    if (gate.blockedUntil) {
+      const snap = staleShared || staleAny;
+      if (snap) return Response.json({ ...snap, cached: 'stale', kraken_unavailable: true, kraken_paused_until: gate.blockedUntil }, { status: 200 });
+      return Response.json({ success: false, error: `Kraken unreachable — calls paused until ${gate.blockedUntil}`, kraken_unavailable: true, kraken_paused_until: gate.blockedUntil }, { status: 200 });
+    }
+    let circuitActive = gate.active;
+    const kcall = async (...args) => {
+      const r = await callKraken(...args);
+      if (circuitActive) { circuitActive = false; await krakenRecovered(base44); }
+      return r;
+    };
+
     if (action === 'getBalance') {
       const { apiKey, apiSecret } = credsFor('getBalance');
       await getLimiter(user.email, 'balance').remove(endpointCost('/0/private/Balance'));
-      const result = await callKraken(apiKey, apiSecret, '/0/private/Balance', {});
+      const result = await kcall(apiKey, apiSecret, '/0/private/Balance', {});
       const raw = result.result || {};
       const balances = {};
       for (const [asset, amount] of Object.entries(raw)) {
@@ -362,7 +377,7 @@ Deno.serve(async (req) => {
     if (action === 'getExtendedBalance') {
       const { apiKey, apiSecret } = credsFor('getExtendedBalance');
       await getLimiter(user.email, 'balance').remove(endpointCost('/0/private/BalanceEx'));
-      const result = await callKraken(apiKey, apiSecret, '/0/private/BalanceEx', {});
+      const result = await kcall(apiKey, apiSecret, '/0/private/BalanceEx', {});
       const raw = result.result || {};
       const balances = {};
       for (const [asset, info] of Object.entries(raw)) {
@@ -380,7 +395,7 @@ Deno.serve(async (req) => {
       const params = { type: 'all' };
       // Support pagination via ofs parameter
       if (payload?.ofs) params.ofs = String(payload.ofs);
-      const result = await callKraken(apiKey, apiSecret, '/0/private/TradesHistory', params);
+      const result = await kcall(apiKey, apiSecret, '/0/private/TradesHistory', params);
       const trades = [];
       for (const [txid, trade] of Object.entries(result.result?.trades || {})) {
         trades.push({ trade_id: txid, txid, ordertxid: trade.ordertxid, pair: trade.pair, time: trade.time, type: trade.type, ordertype: trade.ordertype, price: trade.price, cost: trade.cost, fee: trade.fee, vol: trade.vol, margin: trade.margin, misc: trade.misc, ...trade });
@@ -395,7 +410,7 @@ Deno.serve(async (req) => {
       await getLimiter(user.email, 'balance').remove(2);
       const params = { type: ['deposit', 'withdrawal'].includes(payload?.type) ? payload.type : 'all' };
       if (payload?.ofs) params.ofs = String(payload.ofs);
-      const result = await callKraken(apiKey, apiSecret, '/0/private/Ledgers', params);
+      const result = await kcall(apiKey, apiSecret, '/0/private/Ledgers', params);
       const entries = Object.entries(result.result?.ledger || {}).map(([id, e]) => ({ id, ...e }));
       const out = { success: true, entries, count: result.result?.count || entries.length };
       await setCached('getLedgers', out);
@@ -405,7 +420,7 @@ Deno.serve(async (req) => {
     if (action === 'getOpenOrders') {
       const { apiKey, apiSecret } = credsFor('getOpenOrders');
       await getLimiter(user.email, 'balance').remove(endpointCost('/0/private/OpenOrders'));
-      const result = await callKraken(apiKey, apiSecret, '/0/private/OpenOrders', { trades: true });
+      const result = await kcall(apiKey, apiSecret, '/0/private/OpenOrders', { trades: true });
       const openOrders = [];
       for (const [orderId, order] of Object.entries(result.result?.open || {})) { openOrders.push({ order_id: orderId, ...order }); }
       const out = { success: true, orders: openOrders, count: openOrders.length };
@@ -422,7 +437,7 @@ Deno.serve(async (req) => {
       if (!txid) return Response.json({ success: false, error: 'Missing orderId' }, { status: 200 });
       const { apiKey, apiSecret } = getSecrets('trade');
       await getLimiter(user.email, 'trade').remove(1);
-      const result = await callKraken(apiKey, apiSecret, '/0/private/QueryOrders', { txid: String(txid), trades: true });
+      const result = await kcall(apiKey, apiSecret, '/0/private/QueryOrders', { txid: String(txid), trades: true });
       const order = result.result?.[txid];
       if (!order) return Response.json({ success: false, error: 'Order not found' }, { status: 200 });
       return Response.json({
@@ -482,7 +497,7 @@ Deno.serve(async (req) => {
         await getLimiter(user.email, keyType).remove(endpointCost('/0/private/GetWebSocketsToken'));
         let p = inFlight.get(keyType);
         if (!p || forceRefresh) {
-          p = callKraken(apiKey, apiSecret, '/0/private/GetWebSocketsToken', {});
+          p = kcall(apiKey, apiSecret, '/0/private/GetWebSocketsToken', {});
           inFlight.set(keyType, p);
         }
         const result = await p.finally(() => { inFlight.delete(keyType); });
@@ -500,6 +515,10 @@ Deno.serve(async (req) => {
         if (/rate limit|lockout|too many requests/i.test(String(e?.message || ''))) {
           try { await sharedSet(wsLockKey, { locked: true }, keyType === 'trade' ? LOCKOUT_MS : BALANCE_LOCKOUT_MS); } catch (_e) {}
           return Response.json({ success: false, connected: true, error: e.message, kraken_backoff: true, used_key_type: keyType }, { status: 200 });
+        }
+        if (isKrakenBlockError(e?.message)) {
+          await krakenFailed(base44, e.message);
+          return Response.json({ success: false, connected: false, error: e.message, kraken_unavailable: true, kraken_backoff: true, used_key_type: keyType }, { status: 200 });
         }
         return Response.json({ success: false, connected: false, error: e.message, used_key_type: keyType }, { status: 200 });
       }
@@ -523,6 +542,10 @@ Deno.serve(async (req) => {
       if (staleShared) {
         return Response.json({ ...staleShared, cached: 'stale', kraken_backoff: true }, { status: 200 });
       }
+    }
+    // Outage/block reply: pause every Kraken caller app-wide (circuit breaker).
+    if (circuitClient && isKrakenBlockError(msg)) {
+      try { await krakenFailed(circuitClient, msg); } catch (_e) {}
     }
     // Kraken briefly unreachable: keep showing the last good snapshot instead of $0.
     if (isTransientKrakenError(msg) && (staleShared || staleAny)) {

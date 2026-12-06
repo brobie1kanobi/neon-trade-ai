@@ -1,4 +1,5 @@
 import { createClientFromRequest, createClient } from 'npm:@base44/sdk@0.8.6';
+import { krakenPausedUntil } from '../../shared/krakenCircuit.ts';
 
 /**
  * Sync ALL local Trade records with Kraken's authoritative data
@@ -167,6 +168,10 @@ Deno.serve(async (req) => {
     if (user.role !== 'admin') {
       return Response.json({ error: 'Forbidden', success: false }, { status: 403 });
     }
+
+    // CIRCUIT BREAKER: skip the sync while Kraken is blocking the app.
+    const pausedUntil = await krakenPausedUntil(base44);
+    if (pausedUntil) return Response.json({ success: true, message: `Kraken unreachable — sync paused until ${pausedUntil}`, kraken_paused_until: pausedUntil });
 
     console.log('[syncTradesWithKraken] Starting sync for user:', user.email);
 

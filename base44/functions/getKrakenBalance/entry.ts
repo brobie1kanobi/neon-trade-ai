@@ -142,7 +142,10 @@ Deno.serve(async (req) => {
 
     let prices = {};
     const pairs = symbols.map(s => knownPair(s)).filter(Boolean);
-    if (pairs.length > 0) {
+    // While Kraken is unreachable (circuit breaker open), don't send public
+    // price requests either — reuse last known prices.
+    const krakenDown = !!balanceData.kraken_unavailable;
+    if (pairs.length > 0 && !krakenDown) {
       try {
         const resp = await Promise.race([
           fetch(`${KRAKEN_PUBLIC_API}?pair=${pairs.join(',')}`, { headers: { 'User-Agent': 'NeonTrade-AI/1.0' } }),
@@ -196,7 +199,7 @@ Deno.serve(async (req) => {
     const netDeposits = null;
     const [tradeBook, ref24h] = await Promise.all([
       getKrakenCostBook(base44, qtyBySymbol),
-      getPrices24hAgo(Object.keys(qtyBySymbol))
+      krakenDown ? {} : getPrices24hAgo(Object.keys(qtyBySymbol))
     ]);
 
     const holdings = [];

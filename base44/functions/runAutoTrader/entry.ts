@@ -6,6 +6,7 @@ import { claimBuy, releaseClaim } from '../../shared/buyClaim.ts';
 import { tradeLockedUntil } from '../../shared/tradeLockout.ts';
 import { isTransientKrakenError } from '../../shared/krakenResponse.ts';
 import { getMinOrderSizes, FALLBACK_MIN_ORDER_SIZES } from '../../shared/krakenMinimums.ts';
+import { krakenPausedUntil } from '../../shared/krakenCircuit.ts';
 
 /**
  * AUTO-TRADER v3 - EVENT-DRIVEN, IDEMPOTENT, RISK-MANAGED
@@ -541,8 +542,6 @@ Deno.serve(async (req) => {
     if (!user) {
       return Response.json({ error: 'Unauthorized' }, { status: 401 });
     }
-    MIN_ORDER_SIZES = await getMinOrderSizes();
-
     // CRITICAL: Load user settings to determine mode
     const settingsList = await base44.entities.UserSettings.filter({ created_by: user.email });
     if (settingsList.length > 0) {
@@ -565,6 +564,16 @@ Deno.serve(async (req) => {
       isSimMode = true;
     }
     
+    // CIRCUIT BREAKER: Kraken is blocking the app's requests — don't send any
+    // (balance, prices, orders) until the pause ends. Resumes automatically.
+    if (!isSimMode) {
+      const pausedUntil = await krakenPausedUntil(base44);
+      if (pausedUntil) {
+        return Response.json({ success: true, message: `Kraken unreachable — trading paused until ${pausedUntil}`, trades_count: 0, kraken_paused_until: pausedUntil });
+      }
+    }
+    MIN_ORDER_SIZES = await getMinOrderSizes();
+
     // PRE-FLIGHT 1: Temporal cooldown — reject if a completed/running run exists within 4 minutes.
     // This is the ultimate server-side rate limit regardless of how many browser tabs or
     // clients are calling this function. Without this, multiple tabs each fire on mount.
