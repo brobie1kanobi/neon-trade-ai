@@ -8,16 +8,39 @@
 
 export const KRAKEN_UNAVAILABLE = 'Kraken temporarily unavailable';
 
+/**
+ * Diagnostics for a failed Kraken response: HTTP status, Cloudflare Ray ID and
+ * the endpoint path only. Never includes keys, signatures or request bodies.
+ */
+function krakenDiagnostics(response: Response, bodyCode?: string) {
+  let endpoint = 'unknown';
+  try { endpoint = new URL(response.url).pathname; } catch (_e) {}
+  return {
+    http_status: response.status,
+    error_code: bodyCode || String(response.status),
+    cf_ray: response.headers.get('cf-ray') || 'unavailable',
+    endpoint,
+    at: new Date().toISOString()
+  };
+}
+
 export async function parseKrakenResponse(response: Response): Promise<any> {
   const text = await response.text();
+  let parsed: any;
   try {
-    return JSON.parse(text);
+    parsed = JSON.parse(text);
   } catch (_e) {
-    const code = text.match(/error code:\s*(\d{3})/i)?.[1] || String(response.status);
-    const err = new Error(`${KRAKEN_UNAVAILABLE} (HTTP ${code}) — will retry automatically`);
+    const diag = krakenDiagnostics(response, text.match(/error code:\s*(\d{3})/i)?.[1]);
+    console.error('[KrakenDiagnostics]', JSON.stringify(diag));
+    const err = new Error(`${KRAKEN_UNAVAILABLE} (HTTP ${diag.error_code}, Ray ID ${diag.cf_ray}) — will retry automatically`);
     (err as any).transient = true;
+    (err as any).diagnostics = diag;
     throw err;
   }
+  if (!response.ok) {
+    console.error('[KrakenDiagnostics]', JSON.stringify(krakenDiagnostics(response)));
+  }
+  return parsed;
 }
 
 /** Errors that clear up on their own and must never pause trading. */
