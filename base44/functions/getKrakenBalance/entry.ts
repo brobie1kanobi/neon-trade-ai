@@ -94,7 +94,11 @@ Deno.serve(async (req) => {
     // Route through krakenApi to respect the shared rate limiter. Its short-TTL
     // cache only contains verified Kraken responses; post-trade invalidation keeps
     // normal updates prompt without repeatedly triggering temporary lockouts.
-    const balanceRes = await base44.functions.invoke('krakenApi', { action: 'getExtendedBalance' });
+    // Manual refresh asks for a fresh read; krakenApi still falls back to the
+    // last verified snapshot (flagged stale) when Kraken is unreachable.
+    let fresh = false;
+    try { fresh = !!(await req.clone().json())?.fresh; } catch (_e) {}
+    const balanceRes = await base44.functions.invoke('krakenApi', { action: 'getExtendedBalance', payload: fresh ? { bypassCache: true } : {} });
     const balanceData = balanceRes?.data || balanceRes;
     
     if (!balanceData?.success) {

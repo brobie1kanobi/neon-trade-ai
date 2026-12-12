@@ -337,7 +337,7 @@ export function KrakenWebSocketProvider({ children }) {
     try {
       // Fetch BALANCE snapshot first to reduce rate-limit pressure; defer orders subscription
       const balanceRes = await Promise.race([
-        base44.functions.invoke('getKrakenBalance', {}),
+        base44.functions.invoke('getKrakenBalance', force ? { fresh: true } : {}),
         new Promise((_, rej) => setTimeout(() => rej(new Error('Balance fetch timeout')), 25000))
       ]).catch(e => {
         console.warn('[KrakenWSProvider] Balance fetch failed:', e.message);
@@ -359,7 +359,12 @@ export function KrakenWebSocketProvider({ children }) {
         krakenPnL: prev.krakenPnL,
         lastFetchTime: Date.now(),
         isLoading: false,
-        error: balanceData?.success ? null : (balanceData?.error || null)
+        error: balanceData?.success ? null : (balanceData?.error || null),
+        // Only a non-stale success from Kraken counts as verified.
+        isVerified: !!(balanceData?.success && !balanceData.stale),
+        lastVerifiedAt: balanceData?.success && !balanceData.stale
+          ? (balanceData.as_of || new Date().toISOString())
+          : (balanceData?.success && balanceData.as_of ? balanceData.as_of : prev.lastVerifiedAt)
       }));
 
       if (typeof window !== 'undefined') {
@@ -383,7 +388,7 @@ export function KrakenWebSocketProvider({ children }) {
     } catch (err) {
       console.error('[KrakenWSProvider] REST error:', err);
       hasInitialSnapshotRef.current = true;
-      setRestData(prev => ({ ...prev, isLoading: false, error: err.message }));
+      setRestData(prev => ({ ...prev, isLoading: false, error: err.message, isVerified: false }));
       restInFlightRef.current = false;
       return null;
     }
@@ -687,6 +692,8 @@ export function KrakenWebSocketProvider({ children }) {
     restDataLoading: restData.isLoading,
     restDataError: restData.error,
     lastRestFetchTime: restData.lastFetchTime,
+    balanceVerified: !!restData.isVerified,
+    lastVerifiedAt: restData.lastVerifiedAt || null,
     fetchKrakenData: fetchRestData,
     fetchPnL
   };

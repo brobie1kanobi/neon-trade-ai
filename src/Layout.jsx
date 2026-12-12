@@ -14,6 +14,7 @@ import { SettingsProvider, useSettings } from "./components/utils/SettingsContex
 import { KrakenWebSocketProvider, useKrakenWebSocket } from "./components/providers/KrakenWebSocketProvider";
 import { LongPressTooltip } from "./components/utils/LongPressTooltip";
 import { base44 } from "@/api/base44Client";
+import KrakenSyncStatus from "./components/utils/KrakenSyncStatus";
 
 function LayoutContent({ children, currentPageName }) {
   const location = useLocation();
@@ -277,6 +278,7 @@ function LayoutContent({ children, currentPageName }) {
               <h1 className="text-xl font-bold neon-text">NeonTrade AI</h1>
             </div>
             <div className="flex items-center gap-3">
+              <KrakenSyncStatus />
               <button
                 onClick={handleRefresh}
                 disabled={isRefreshing}
