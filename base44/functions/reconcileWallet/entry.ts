@@ -88,57 +88,6 @@ async function computeSim(base44, email) {
   };
 }
 
-async function computeReal(base44, email) {
-  console.log('[Reconcile] Computing real mode balances...');
-  
-  const txs = await withRetry(
-    () => base44.entities.Transaction.filter(
-      { created_by: email, is_real_money: true }, 
-      '-created_date', 
-      5000
-    ),
-    { label: 'tx_real' }
-  );
-  
-  const deposits = txs.filter(t => 
-    t?.type === 'deposit' && ((t?.status || 'completed') === 'completed')
-  ).reduce((sum, t) => sum + Number(t?.amount || 0), 0);
-  
-  const withdrawals = txs.filter(t => 
-    t?.type === 'withdrawal' && ((t?.status || 'completed') === 'completed')
-  ).reduce((sum, t) => sum + Number(t?.amount || 0), 0);
-  
-  console.log(`[Reconcile] REAL Deposits: $${deposits.toFixed(2)}, Withdrawals: $${withdrawals.toFixed(2)}`);
-  
-  const trades = await withRetry(
-    () => base44.entities.Trade.filter(
-      { created_by: email, is_simulation: false }, 
-      '-created_date', 
-      5000
-    ),
-    { label: 'tr_real' }
-  );
-  
-  const buys = trades.filter(tr => tr?.type === 'buy')
-    .reduce((sum, tr) => sum + Number(tr?.total_value || 0), 0);
-  
-  const sells = trades.filter(tr => tr?.type === 'sell')
-    .reduce((sum, tr) => sum + Number(tr?.total_value || 0), 0);
-  
-  console.log(`[Reconcile] REAL Buys: $${buys.toFixed(2)}, Sells: $${sells.toFixed(2)}`);
-  console.log(`[Reconcile] REAL Trades count: ${trades.length}`);
-  
-  // Real mode starts at 0
-  const cash = round2(deposits - withdrawals - buys + sells);
-  
-  console.log(`[Reconcile] REAL Final calculated cash: $${cash.toFixed(2)}`);
-  
-  return { 
-    real_cash_balance: cash, 
-    real_total_deposits: round2(deposits), 
-    real_total_withdrawals: round2(withdrawals) 
-  };
-}
 
 Deno.serve(async (req) => {
   try {
@@ -186,9 +135,18 @@ Deno.serve(async (req) => {
       Object.assign(patch, sim);
     }
     
+    // Real-money balances are NEVER derived from user-writable Transaction/Trade
+    // records (amounts are client-supplied). The live balance is written only
+    // by the admin-gated exchange sync (syncKrakenBalance) from Kraken itself.
     if (mode === 'real' || mode === 'both') {
-      const real = await computeReal(base44, user.email);
-      Object.assign(patch, real);
+      console.log('[Reconcile] Skipping real-money recompute — live balance comes from Kraken sync only');
+    }
+
+    if (Object.keys(patch).length === 0) {
+      return new Response(
+        JSON.stringify({ success: true, patch, wallet: existing, message: 'Live balance is synced from Kraken; nothing to reconcile.' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
     }
 
     console.log(`[Reconcile] Patch to apply:`, patch);

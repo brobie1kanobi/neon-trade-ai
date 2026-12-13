@@ -13,6 +13,11 @@ Deno.serve(async (req) => {
     const [settings] = await base44.entities.UserSettings.filter({ created_by: user.email });
     const isSimMode = settings?.sim_trading_mode !== false;
 
+    // Live balances come only from the Kraken sync, never from user-writable records.
+    if (!isSimMode) {
+      return Response.json({ success: false, error: 'Live balance is synced from Kraken and cannot be rebuilt from local records.' }, { status: 400 });
+    }
+
     // Get wallet
     const [wallet] = await base44.entities.Wallet.filter({ created_by: user.email });
     if (!wallet) {
