@@ -591,8 +591,12 @@ Deno.serve(async (req) => {
           change24h,
           entryZoneLow: signal.entry_zone_low,
           entryZoneHigh: signal.entry_zone_high,
-          targetGainPct: effectiveGainMargin
+          targetGainPct: effectiveGainMargin,
+          volatilityPct: metadata?.indicators?.vol_4h_pct
         }),
+        forecast_evidence: metadata.forecast_evidence || null,
+        promotion_reason: metadata.promotion_reason || null,
+        forecast_source: metadata?.prediction?.source || null,
         sentiment_score: signal.sentiment_score,
         stop_loss_pct: effectiveLossMargin,
         take_profit_pct: effectiveGainMargin,

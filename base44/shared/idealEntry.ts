@@ -33,6 +33,7 @@ export function computeIdealEntry(opts: {
   entryZoneLow?: number | null;
   entryZoneHigh?: number | null;
   targetGainPct?: number | null;
+  volatilityPct?: number | null; // typical 4h move; widens/narrows the allowed run-up
 }) {
   const price = Number(opts.price || 0);
   if (!price || price <= 0) {
@@ -50,7 +51,11 @@ export function computeIdealEntry(opts: {
   const open24h = chg > -100 ? price / (1 + chg / 100) : price;
 
   // Fixed anchor: the open plus a small allowed run-up.
-  let ideal = open24h > 0 ? open24h * (1 + ALLOWED_RUNUP_PCT / 100) : price;
+  // Adaptive band: half the asset's typical 4h move, kept within 0.4%–2%.
+  // Without volatility data it falls back to the fixed 0.75%.
+  const vol = Number(opts.volatilityPct || 0);
+  const runup = vol > 0 ? Math.min(2, Math.max(0.4, vol * 0.5)) : ALLOWED_RUNUP_PCT;
+  let ideal = open24h > 0 ? open24h * (1 + runup / 100) : price;
   let source = 'runup_from_open';
 
   // Never ask for a price ABOVE the market — a flat or down asset is fair right now.
@@ -78,7 +83,9 @@ export function computeIdealEntry(opts: {
     max_buy_price: maxBuy,
     at_ideal_entry: price <= maxBuy,
     entry_gap_pct: Math.max(0, gapPct),
-    required_pullback_pct: requiredPullbackPct(chg),
+    required_pullback_pct: Math.max(0, chg - runup),
+    allowed_runup_pct: Math.round(runup * 100) / 100,
+    entry_band_basis: vol > 0 ? 'volatility' : 'fixed',
     ideal_entry_source: source
   };
 }

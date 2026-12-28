@@ -918,7 +918,10 @@ Deno.serve(async (req) => {
 
         // IDEAL BUY-IN GATE: don't pay a premium for an asset that has already run up.
         // If price is above the ideal entry, wait for the pullback instead of buying now.
+        let sigVol = 0;
+        try { sigVol = Number(JSON.parse(sig.metadata_json || '{}')?.indicators?.vol_4h_pct || 0); } catch (_e) {}
         const entry = computeIdealEntry({
+          volatilityPct: sigVol,
           price,
           change24h,
           entryZoneLow: sig.entry_zone_low,

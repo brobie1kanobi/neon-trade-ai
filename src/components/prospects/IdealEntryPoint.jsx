@@ -50,7 +50,7 @@ export default function IdealEntryPoint({ prospect }) {
             : "The current price is within the accepted range of the ideal entry, so the auto-trader can buy now."
           : Number(prospect.required_pullback_pct || 0) > 0
           ? `${prospect.symbol} already moved ${Number(prospect.market_trend || 0).toFixed(2)}% today, so a ${Number(prospect.required_pullback_pct).toFixed(2)}% pullback is required before the auto-trader buys.`
-          : "Price is flat enough that the current market price is a fair entry."}
+          : `Price is within +${Number(prospect.allowed_runup_pct ?? 0.75).toFixed(2)}% of the 24h open, so the current market price is a fair entry.`}
       </p>
     </div>
   );

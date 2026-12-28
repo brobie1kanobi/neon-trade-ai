@@ -16,6 +16,7 @@
 //   and data_status 'incomplete' — never a heuristic buy.
 import { PIPELINE_ID, signalMeta, isCanonicalSignal } from './signalSelect.ts';
 import { predictMoves } from './movePredictor.ts';
+import { resolveForecasts, forecastEvidence, recordForecasts } from './forecastTracker.ts';
 import { krakenGate, krakenFailed, isKrakenBlockError } from './krakenCircuit.ts';
 
 export const PIPELINE_VERSION = 'unified_v1.0';
@@ -201,6 +202,11 @@ function evaluate(sym: string, d: any, ctx: any) {
         : m0.histPct < 0 && ind.change_4h < -0.3 && r0 > 25 ? 'breakdown' : 'range')
       : 'range';
     ind.regime = regime;
+    // Typical 4h move (std-dev of the last 24 hourly returns ×2) — drives the adaptive entry band.
+    const rets: number[] = [];
+    for (let i = c.length - 24; i < c.length; i++) rets.push(((c[i] - c[i - 1]) / c[i - 1]) * 100);
+    const mu = rets.reduce((a, b) => a + b, 0) / rets.length;
+    ind.vol_4h_pct = r2(Math.sqrt(rets.reduce((a, b) => a + (b - mu) ** 2, 0) / rets.length) * 2);
     if (strategies.rsi) { ind.rsi = r0; if (ind.rsi != null) { scores.rsi = scoreRSI(ind.rsi, regime); weights.rsi = 20; } }
     if (strategies.macd) { ind.macd = m0; if (ind.macd) { scores.macd = scoreMACD(ind.macd); weights.macd = 20; } }
     if (strategies.bollinger) { ind.bollinger = bollinger(c); if (ind.bollinger) { scores.bollinger = scoreBB(ind.bollinger, regime); weights.bollinger = 15; } }
@@ -282,11 +288,18 @@ function evaluate(sym: string, d: any, ctx: any) {
 // AI move prediction feeds the decision (the original prediction-driven flow):
 // a predicted up-move ≥1% on non-bearish indicators becomes a buy, and an
 // existing buy gains confidence from a predicted up-move.
+// Promotion is gated by the forecast's own track record for this asset:
+//   supported (≥8 resolved, ≥55% hit rate) → full promotion
+//   building  (not enough history yet)     → cautious: near-threshold only, confidence capped at 62
+//   weak      (proven inaccurate)          → no promotion, no boost
 const PRED_BUY_MIN = 1.0;
-function applyPrediction(ev: any, pred: any, d: any) {
+function applyPrediction(ev: any, pred: any, d: any, evidence: any) {
   const move = Number(pred?.predicted_move_pct || 0);
   const composite = Number(ev.meta.composite || 0);
+  ev.meta.forecast_evidence = evidence || null;
   if (ev.meta.data_status !== 'complete' || !(move > 0)) return;
+  const status = evidence?.status || 'building';
+  if (status === 'weak') { ev.meta.promotion_reason = `Forecast not used: only ${Math.round((evidence.hit_rate || 0) * 100)}% directionally correct on ${evidence.resolved} past forecasts`; return; }
   const buyish = ev.action === 'buy' || ev.action === 'strong_buy';
   if (buyish) {
     const add = Math.min(10, Math.round(move * 3));
@@ -295,10 +308,20 @@ function applyPrediction(ev: any, pred: any, d: any) {
     return;
   }
   if (ev.action !== 'hold' || move < PRED_BUY_MIN || composite < 0 || Number(d?.change24h || 0) > 6) return;
-  ev.action = move >= 2.5 && composite >= 15 ? 'strong_buy' : 'buy';
-  ev.confidence = Math.round(clamp(55 + move * 5 + composite * 0.3, 55, 85));
+  // Never override a hold the engine made for conflicting indicators or a pump.
+  if ((ev.meta.adjustments || []).some((a: string) => /conflicting|already up/.test(a))) return;
+  if (status === 'supported') {
+    ev.action = move >= 2.5 && composite >= 15 ? 'strong_buy' : 'buy';
+    ev.confidence = Math.round(clamp(55 + move * 5 + composite * 0.3, 55, 85));
+    ev.meta.promotion_reason = `Promoted: AI forecast +${move}% (${pred.timing_window}); forecasts for this asset were right ${Math.round(evidence.hit_rate * 100)}% of ${evidence.resolved} times`;
+  } else {
+    if (composite < 10) return; // cautious mode: only near-threshold setups
+    ev.action = 'buy';
+    ev.confidence = Math.round(clamp(55 + move * 2 + composite * 0.2, 55, 62));
+    ev.meta.promotion_reason = `Cautious promotion: AI forecast +${move}% (${pred.timing_window}) on a near-threshold setup (score ${Math.round(composite)}); forecast track record still building (${evidence?.resolved || 0}/8)`;
+  }
   ev.momentum = move >= 2.5 ? 'strong' : 'moderate';
-  ev.reasoning += ` | AI predicts +${move}% (${pred.timing_window}) with non-bearish indicators → ${ev.action}`;
+  ev.reasoning += ` | ${ev.meta.promotion_reason}`;
   ev.meta.promoted_by = 'ai_prediction';
   ev.meta.non_actionable_reason = null;
 }
@@ -418,12 +441,14 @@ export async function runCanonicalPipeline(base44: any, user: any, opts: { symbo
   const ctx = { strategies, btc, sentimentScore, history, now, margins, mode };
   const evals: Record<string, any> = {};
   for (const sym of symbols) evals[sym] = evaluate(sym, data[sym], ctx);
+  await resolveForecasts(base44, data);
+  const evidence = await forecastEvidence(base44, symbols);
   const predictions = await predictMoves(base44, symbols.map(sym => ({ sym, d: data[sym], meta: { ...evals[sym].meta, history_stats: history[sym] }, action: evals[sym].action })), btc, sentimentScore);
   for (const sym of symbols) {
     const ev = evals[sym];
     const pred = predictions[sym];
     ev.meta.prediction = pred;
-    applyPrediction(ev, pred, data[sym]);
+    applyPrediction(ev, pred, data[sym], evidence[sym]);
     const price = data[sym].price;
     const payload: any = {
       asset_symbol: sym, asset_type: 'crypto', timeframe: '1h', signal_type: ev.action, confidence_score: ev.confidence,
@@ -448,6 +473,7 @@ export async function runCanonicalPipeline(base44: any, user: any, opts: { symbo
       for (const s of mine) if (s.id !== id) toDeactivate.push(s.id);
     } catch (e) { console.warn('[signalEngine] save failed for', sym, (e as Error).message); }
   }
+  await recordForecasts(base44, predictions, data);
   await inBatches(toDeactivate, 6, (id) => base44.asServiceRole.entities.AssetSignal.update(id, { is_active: false }));
 
   const complete = saved.filter(s => signalMeta(s).data_status === 'complete').length;

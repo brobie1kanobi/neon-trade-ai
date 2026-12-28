@@ -19,6 +19,7 @@ import { useSettings } from "@/components/utils/SettingsContext";
 import { useWallet } from "@/components/hooks/useWallet";
 import AIAnalysisCard from "@/components/prospects/AIAnalysisCard";
 import IdealEntryPoint from "@/components/prospects/IdealEntryPoint";
+import ForecastEvidence from "@/components/prospects/ForecastEvidence";
 
 export default function AutoTraderProspects() {
   const navigate = useNavigate();
@@ -422,6 +423,7 @@ export default function AutoTraderProspects() {
                 </div>
 
                 <IdealEntryPoint prospect={prospect} />
+                <ForecastEvidence prospect={prospect} />
 
                 <AIAnalysisCard prospect={prospect} userMargins={userMargins} />
 

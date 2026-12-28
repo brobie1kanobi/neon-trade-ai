@@ -1,0 +1,89 @@
+{
+  "name": "ForecastOutcome",
+  "type": "object",
+  "properties": {
+    "asset_symbol": {
+      "type": "string",
+      "description": "Asset symbol"
+    },
+    "horizon": {
+      "type": "string",
+      "description": "Forecast horizon (1h, 2h, 4h, 6h)"
+    },
+    "predicted_move_pct": {
+      "type": "number",
+      "description": "Signed predicted % move"
+    },
+    "source": {
+      "type": "string",
+      "description": "ai or volatility_estimate"
+    },
+    "price_at_forecast": {
+      "type": "number",
+      "description": "Price when the forecast was made"
+    },
+    "forecast_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "due_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the forecast horizon ends"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "resolved",
+        "expired"
+      ],
+      "enumColors": [
+        "yellow",
+        "green",
+        "gray"
+      ],
+      "default": "pending"
+    },
+    "actual_move_pct": {
+      "type": "number",
+      "description": "Real % move from the candle close at the horizon end"
+    },
+    "direction_correct": {
+      "type": "boolean"
+    },
+    "resolved_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "asset_symbol",
+    "horizon",
+    "predicted_move_pct",
+    "price_at_forecast",
+    "due_at"
+  ],
+  "rls": {
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}
