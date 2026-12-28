@@ -1,6 +1,7 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.31';
 import { parseKrakenAsset, knownPair, isStakingAsset, extractBaseAsset } from '../../shared/krakenAssets.ts';
 import { heldCostBasis } from '../../shared/heldCostBasis.ts';
+import { realizedFromFills } from '../../shared/realizedPnl.ts';
 
 /**
  * Get Kraken Balance — Routes through krakenApi to respect rate limits.
@@ -46,7 +47,8 @@ async function getNetDepositsUsd(base44, prices) {
 // Average entry per held asset, matching Kraken's own "Avg. entry" column.
 async function getKrakenCostBook(base44, heldQty) {
   const res = await base44.functions.invoke('krakenApi', { action: 'getTradesHistory' }).catch(() => null);
-  return heldCostBasis((res?.data || res)?.trades || [], heldQty);
+  const fills = (res?.data || res)?.trades || [];
+  return { book: heldCostBasis(fills, heldQty), realized: realizedFromFills(fills), fillCount: fills.length };
 }
 
 // Price exactly 24h ago per symbol (hourly candle open), cached 5 min per isolate.
@@ -201,11 +203,12 @@ Deno.serve(async (req) => {
     // paginated reads (up to 20 private calls) were exhausting Kraken's rate
     // limit on every app open.
     const netDeposits = null;
-    const [tradeBook, ref24h] = await Promise.all([
+    const [costBook, ref24h] = await Promise.all([
       getKrakenCostBook(base44, qtyBySymbol),
       krakenDown ? {} : getPrices24hAgo(Object.keys(qtyBySymbol))
     ]);
 
+    const tradeBook = costBook.book;
     const holdings = [];
     let totalCryptoValue = 0, unrealized = 0, costBasisTotal = 0, pnl24h = 0, value24hAgo = 0;
     for (const [sym, qty] of Object.entries(qtyBySymbol)) {
@@ -242,6 +245,13 @@ Deno.serve(async (req) => {
         pnl_24h: pnl24h,
         pnl_24h_pct: value24hAgo > 0 ? (pnl24h / value24hAgo) * 100 : 0,
         unrealized_pnl: unrealized,
+        realized_pnl: costBook.realized.realized,
+        realized_pnl_24h: costBook.realized.realized24h,
+        realized_basis: `last ${costBook.fillCount} Kraken fills`,
+        // Kraken's funding ledger is incomplete, so an exact account lifetime
+        // (value - net deposits) can't be computed reliably.
+        account_lifetime: null,
+        account_lifetime_basis: 'unavailable: Kraken funding history incomplete',
         pnl_lifetime: lifetime,
         pnl_lifetime_pct: costBasisTotal > 0 ? (unrealized / costBasisTotal) * 100 : 0,
         net_deposits: netDeposits,

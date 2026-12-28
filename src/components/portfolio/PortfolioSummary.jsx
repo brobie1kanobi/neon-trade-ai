@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import NumberDisplay from "@/components/ui/NumberDisplay";
 import { Button } from "@/components/ui/button";
 import { base44 } from "@/api/base44Client";
+import LivePnlBreakdown from "@/components/portfolio/LivePnlBreakdown";
 import { useKrakenWebSocket } from "@/components/providers/KrakenWebSocketProvider";
 
 export default function PortfolioSummary({ wallet, trades, currentPortfolioValue, isLoading, isSimMode = true, change24hr, lifetimeChange, onSyncClick, krakenData }) {
@@ -241,9 +242,10 @@ export default function PortfolioSummary({ wallet, trades, currentPortfolioValue
               <span className={`text-sm font-medium ${isLifetimePositive ? 'text-green-500' : 'text-red-500'}`}>
                 {isLifetimePositive ? '+' : ''}${lifetime.value.toFixed(2)} ({lifetime.percentage.toFixed(1)}%)
               </span>
-              <span className="text-xs text-gray-500">Lifetime</span>
+              <span className="text-xs text-gray-500">{isSimMode ? 'Lifetime' : 'Open positions'}</span>
             </div>
           </div>
+          {!isSimMode && <LivePnlBreakdown />}
         </div>
 
         {/* Persistent sync button at bottom */}

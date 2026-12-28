@@ -663,7 +663,12 @@ export function KrakenWebSocketProvider({ children }) {
         ? (basePnl.net_deposits > 0 ? (lifetime / basePnl.net_deposits) * 100 : 0)
         : (costBasis > 0 ? (unrealized / costBasis) * 100 : 0),
       unrealized_pnl: unrealized,
-      realized_pnl: lifetime - unrealized,
+      unrealized_pnl_pct: costBasis > 0 ? (unrealized / costBasis) * 100 : 0,
+      realized_pnl: basePnl.realized_pnl || 0,
+      realized_pnl_24h: basePnl.realized_pnl_24h || 0,
+      realized_basis: basePnl.realized_basis || null,
+      account_lifetime: basePnl.account_lifetime ?? null,
+      account_lifetime_basis: basePnl.account_lifetime_basis || null,
       net_deposits: basePnl.net_deposits,
       lifetime_source: basePnl.lifetime_source,
       positions: bestHoldings.map(h => ({ symbol: h.symbol, quantity: h.quantity, avgPrice: h.avg_cost }))

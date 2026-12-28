@@ -259,18 +259,44 @@ Deno.serve(async (req) => {
       return s;
     };
 
+    // One Kraken order can fill in several pieces. Combine every fill of an order
+    // into ONE figure (total volume, total cost, total fee, volume-weighted price)
+    // so the app records what the order actually did, not just its last piece.
+    const orderAgg = new Map();
+    for (const kt of krakenTrades) {
+      if (!kt.ordertxid) continue;
+      const a = orderAgg.get(kt.ordertxid) || { ...kt, vol: 0, cost: 0, fee: 0, time: 0, fills: 0 };
+      a.vol += parseFloat(kt.vol) || 0;
+      a.cost += parseFloat(kt.cost) || 0;
+      a.fee += parseFloat(kt.fee) || 0;
+      a.time = Math.max(a.time, parseFloat(kt.time) || 0);
+      a.fills++;
+      orderAgg.set(kt.ordertxid, a);
+    }
+    for (const a of orderAgg.values()) a.price = a.vol > 0 ? a.cost / a.vol : 0;
+    const aggregateFor = (kt) => (kt?.ordertxid && orderAgg.get(kt.ordertxid)) || kt;
+
     // Build a map of Kraken trades by trade_id/txid for quick lookup
     const krakenTradeMap = new Map();
     for (const kt of krakenTrades) {
       const id = kt.trade_id || kt.txid;
       if (id) {
-        krakenTradeMap.set(id, kt);
+        krakenTradeMap.set(id, aggregateFor(kt));
       }
       // Also index by ordertxid for matching
       if (kt.ordertxid) {
-        krakenTradeMap.set(`order:${kt.ordertxid}`, kt);
+        krakenTradeMap.set(`order:${kt.ordertxid}`, aggregateFor(kt));
       }
     }
+
+    // Kraken order status for pending orders — a partial fill stays pending (and
+    // out of PnL) until Kraken reports the whole order closed.
+    const orderClosed = async (orderId) => {
+      if (!orderId) return false;
+      const r = await base44.functions.invoke('krakenApi', { action: 'getOrderInfo', payload: { orderId } }).catch(() => null);
+      const d = r?.data || r;
+      return d?.success && d.order?.status === 'closed';
+    };
 
     let updated = 0;
     let created = 0;
@@ -308,7 +334,7 @@ Deno.serve(async (req) => {
             if (ktSymbol === localSymbol && 
                 kt.type === localTrade.type && 
                 timeDiff < 120000) {
-              krakenTrade = kt;
+              krakenTrade = aggregateFor(kt);
               break;
             }
           }
@@ -333,6 +359,10 @@ Deno.serve(async (req) => {
           // CRITICAL: Always update to ensure exact Kraken values, even if "close"
           // For auditing purposes, we want EXACT values, not "close enough"
           const isPendingFill = localTrade.status === 'pending_fill';
+          if (isPendingFill && !(await orderClosed(krakenTrade.ordertxid || localTrade.kraken_order_id))) {
+            console.log('[syncTradesWithKraken] Order not fully filled yet — keeping pending:', localTrade.id);
+            continue;
+          }
 
           const needsUpdate = 
             isPendingFill ||
@@ -393,8 +423,15 @@ Deno.serve(async (req) => {
       if (lt.kraken_order_id) localTradeIds.add(lt.kraken_order_id);
     }
 
-    for (const kt of krakenTrades) {
-      const ktId = String(kt.trade_id || kt.txid);
+    // One record per Kraken ORDER (fills combined), never one per fill piece.
+    const seenOrders = new Set();
+    for (const rawKt of krakenTrades) {
+      if (rawKt.ordertxid) {
+        if (seenOrders.has(rawKt.ordertxid)) continue;
+        seenOrders.add(rawKt.ordertxid);
+      }
+      const kt = aggregateFor(rawKt);
+      const ktId = String(rawKt.trade_id || rawKt.txid);
       
       // Skip if we already have this trade
       if (localTradeIds.has(ktId) || localTradeIds.has(String(kt.ordertxid || ''))) {

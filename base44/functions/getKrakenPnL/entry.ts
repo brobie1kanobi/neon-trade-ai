@@ -1,5 +1,6 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.31';
 import { heldCostBasis } from '../../shared/heldCostBasis.ts';
+import { realizedFromFills } from '../../shared/realizedPnl.ts';
 
 /**
  * Get Kraken PnL - Calculates realized and unrealized PnL from Kraken trade history
@@ -271,6 +272,12 @@ Deno.serve(async (req) => {
       }
     }
 
+    // Fee-inclusive realized PnL straight from Kraken's fills (replaces the
+    // fee-blind running average above for the reported totals).
+    const feeAware = realizedFromFills(allTradesEntries.map(([, t]) => t));
+    totalRealizedPnL = feeAware.realized;
+    realizedPnL24h = feeAware.realized24h;
+    for (const [sym, v] of Object.entries(feeAware.bySymbol)) if (positionMap[sym]) positionMap[sym].realizedPnL = v;
     const totalPnL = totalRealizedPnL + totalUnrealizedPnL;
 
     console.log('[getKrakenPnL] ✅ Success:', {
