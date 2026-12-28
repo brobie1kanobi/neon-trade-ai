@@ -323,9 +323,11 @@ Deno.serve(async (req) => {
           continue;
         }
 
-        // Apply 0.5% haircut for fees/rounding but never exceed order quantity
-        sellQuantity = Math.min(quantity, available);
-        sellQuantity = Math.floor((sellQuantity * 0.995) * 1e8) / 1e8;
+        // Sell the EXACT original order quantity (no haircut — that left unsellable
+        // dust). Only fall back to the available balance if it's genuinely short.
+        const exactQty = Math.floor(quantity * 1e8 + 1e-6) / 1e8;
+        const availQty = Math.floor(available * 1e8 + 1e-6) / 1e8;
+        sellQuantity = (availQty + 1e-8 >= exactQty) ? exactQty : availQty;
 
         if (sellQuantity < minQty) {
           console.warn(`[monitor] ${symbol} #${id}: adjusted sell qty ${sellQuantity} below Kraken minimum ${minQty} - cancelling`);

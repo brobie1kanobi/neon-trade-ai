@@ -791,8 +791,9 @@ async function executeKrakenRestOrder(base44, orderParams) {
   if (side === 'sell') {
     const availableMap = await getAvailableMap(base44, true);
     const available = availableMap[baseSymbol] || 0;
-    finalQty = Math.min(finalQty, available);
-    finalQty = Math.floor((finalQty * 0.995) * 1e8) / 1e8;
+    const exactQty = toKrakenVolume(finalQty);
+    const availQty = toKrakenVolume(available);
+    finalQty = (availQty + 1e-8 >= exactQty) ? exactQty : availQty;
     const minQty = minOrderSizes[baseSymbol] || 0.00001;
     if (finalQty < minQty) {
       throw new Error(`Insufficient available ${baseSymbol} (${available.toFixed(8)}). Kraken minimum sell is ${minQty}.`);
