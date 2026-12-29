@@ -59,6 +59,19 @@ function intelFromRecord(c: any) {
   };
 }
 
+// Hot signals come ONLY from the canonical forecasts (the same numbers the
+// auto-trader and forecast scoring use). Signals without a real forecast are left out.
+function buildHotSignals(recs: any[]) {
+  return recs
+    .filter(r => r.analysis_status === 'complete' && Number.isFinite(r.predicted_move_pct) && r.predicted_move_pct !== 0)
+    .sort((a, b) => Math.abs(b.predicted_move_pct) - Math.abs(a.predicted_move_pct) || b.confidence_score - a.confidence_score)
+    .slice(0, 4)
+    .map(r => ({
+      symbol: r.symbol, signal_type: r.optimal_action, predicted_move_pct: r.predicted_move_pct,
+      confidence: r.confidence_score, timing: `Forecast for next ${r.timing_window} · ${r.confidence_score}% confidence`
+    }));
+}
+
 // Every live buy signal is an opportunity and never on the avoid list.
 function reconcilePicks(mi: any, recs: any[]) {
   const buys = recs.filter(r => (r.optimal_action === 'buy' || r.optimal_action === 'strong_buy') && r.analysis_status === 'complete').map(r => r.symbol);
@@ -97,8 +110,7 @@ async function getMarketIntel(base44: any, recs: any[], fearGreed: number | null
             market_regime: { type: 'string' }, volatility_level: { type: 'string' }, momentum_direction: { type: 'string' },
             trend_strength: { type: 'string' }, short_term_outlook: { type: 'string' }, trading_recommendation: { type: 'string' },
             best_opportunities: { type: 'array', items: { type: 'object', properties: { symbol: { type: 'string' }, reason: { type: 'string' } } } },
-            avoid_list: { type: 'array', items: { type: 'object', properties: { symbol: { type: 'string' }, reason: { type: 'string' } } } },
-            hot_signals: { type: 'array', items: { type: 'object', properties: { symbol: { type: 'string' }, signal_type: { type: 'string' }, predicted_move_pct: { type: 'number' }, timing: { type: 'string' } } } }
+            avoid_list: { type: 'array', items: { type: 'object', properties: { symbol: { type: 'string' }, reason: { type: 'string' } } } }
           } },
           market_summary: { type: 'string' },
           upcoming_catalysts: { type: 'array', items: { type: 'string' } }
@@ -137,7 +149,7 @@ async function getMarketIntel(base44: any, recs: any[], fearGreed: number | null
     market_sentiment_score: fearGreed ?? 50, market_regime: mi.market_regime, volatility_level: mi.volatility_level,
     momentum_direction: mi.momentum_direction, trend_strength: mi.trend_strength, short_term_outlook: mi.short_term_outlook || '',
     trading_recommendation: mi.trading_recommendation || '', best_opportunities_json: JSON.stringify(opp.symbols),
-    avoid_list_json: JSON.stringify(avd.symbols), watch_avoid_notes_json: JSON.stringify(payload.watch_avoid_notes), hot_signals_json: JSON.stringify(mi.hot_signals || []),
+    avoid_list_json: JSON.stringify(avd.symbols), watch_avoid_notes_json: JSON.stringify(payload.watch_avoid_notes), hot_signals_json: '[]',
     market_summary: payload.market_summary || '', upcoming_catalysts_json: JSON.stringify(payload.upcoming_catalysts || []),
     cached_at: nowIso, expires_at: new Date(Date.now() + ttlMs).toISOString()
   };
@@ -178,6 +190,7 @@ Deno.serve(async (req) => {
     // 2) Market context.
     let intel: any = { market_intelligence: null, market_summary: '', upcoming_catalysts: [], intel_source: 'skipped' };
     if (includeMarketIntelligence) intel = await getMarketIntel(base44, recommendations, await fetchFearGreed());
+    if (intel.market_intelligence) intel.market_intelligence.hot_signals = buildHotSignals(recommendations);
 
     const oldest = recommendations.reduce((m, r) => (r.signal_generated_at && (!m || r.signal_generated_at < m) ? r.signal_generated_at : m), null as string | null);
     return Response.json({

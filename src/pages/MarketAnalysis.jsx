@@ -90,7 +90,7 @@ function SignalCard({ signal, onSendToTrader, onManualTrade }) {
         <div>
           <p style={{ color: 'var(--text-secondary)' }}>Predicted Move</p>
           <p className={`font-semibold ${(signal.predicted_move_pct || signal.predicted_gain_percent || 0) >= 0 ? 'text-green-500' : 'text-red-500'}`}>
-            {(() => { const m = Number(signal.predicted_move_pct || signal.predicted_gain_percent || 0); return `${m >= 0 ? '+' : ''}${m.toFixed(Math.abs(m) < 1 ? 2 : 1)}`; })()}%
+            {(() => { const m = Number(signal.predicted_move_pct || signal.predicted_gain_percent || 0); return m ? `${m >= 0 ? '+' : ''}${m.toFixed(Math.abs(m) < 1 ? 2 : 1)}%` : 'Re-analyzing…'; })()}
           </p>
         </div>
         <div>
@@ -235,7 +235,7 @@ function MarketSentimentCard({ intelligence, fearGreedData }) {
               Hot Signals
             </p>
             <div className="space-y-2">
-              {intelligence.hot_signals.map((hs, idx) =>
+              {intelligence.hot_signals.filter((hs) => Number(hs.predicted_move_pct)).map((hs, idx) =>
             <div key={idx} className="flex items-center justify-between p-2 rounded-lg" style={{ backgroundColor: 'var(--secondary-bg)' }}>
                   <div className="flex items-center gap-2">
                     <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{hs.symbol}</span>
@@ -245,7 +245,7 @@ function MarketSentimentCard({ intelligence, fearGreedData }) {
                   </div>
                   <div className="text-right">
                     <p className={`text-sm font-semibold ${(hs.predicted_move_pct || 0) >= 0 ? 'text-green-500' : 'text-red-500'}`}>
-                      {(hs.predicted_move_pct || 0) >= 0 ? '+' : ''}{hs.predicted_move_pct?.toFixed(1)}%
+                      {hs.predicted_move_pct >= 0 ? '+' : ''}{hs.predicted_move_pct.toFixed(2)}%
                     </p>
                     <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>{hs.timing}</p>
                   </div>

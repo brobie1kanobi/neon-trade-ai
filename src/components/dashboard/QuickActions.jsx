@@ -211,9 +211,10 @@ export default function QuickActions() {
                     {topSignal.optimal_action?.replace('_', ' ')}
                   </Badge>
                 </div>
-                <span className={`text-xs font-bold ${(topSignal.predicted_move_pct || 0) >= 0 ? 'text-green-500' : 'text-red-500'}`}>
-                  {(() => { const m = Number(topSignal.predicted_move_pct || 0); return `${m >= 0 ? '+' : ''}${m.toFixed(Math.abs(m) < 1 ? 2 : 1)}`; })()}%
-                </span>
+                {Number(topSignal.predicted_move_pct) !== 0 && Number.isFinite(Number(topSignal.predicted_move_pct)) &&
+                <span className={`text-xs font-bold ${topSignal.predicted_move_pct >= 0 ? 'text-green-500' : 'text-red-500'}`}>
+                  {(() => { const m = Number(topSignal.predicted_move_pct); return `${m >= 0 ? '+' : ''}${m.toFixed(Math.abs(m) < 1 ? 2 : 1)}`; })()}%
+                </span>}
               </div>
           }
             {topSignal?.ai_analysis &&

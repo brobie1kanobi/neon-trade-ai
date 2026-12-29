@@ -10,7 +10,7 @@ const STATUS = {
 export default function ForecastEvidence({ prospect }) {
   const ev = prospect?.forecast_evidence;
   const move = Number(prospect?.predicted_move_pct || 0);
-  if (!ev && !move) return null;
+  if (!move) return null; // never show a placeholder forecast
   const st = STATUS[ev?.status] || STATUS.building;
 
   return (
