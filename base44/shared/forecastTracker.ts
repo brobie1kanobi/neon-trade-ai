@@ -36,7 +36,11 @@ export async function resolveForecasts(base44: any, data: Record<string, any>) {
       updates.push({ id: f.id, status: 'expired' }); // asset no longer analyzed
     }
   }
-  if (updates.length) await E.bulkUpdate(updates).catch((e: Error) => console.warn('[forecast] resolve failed:', e.message));
+  // The backend SDK version here has no bulkUpdate, so update in small batches.
+  for (let i = 0; i < updates.length; i += 6) {
+    await Promise.all(updates.slice(i, i + 6).map(({ id, ...rest }) =>
+      E.update(id, rest).catch((e: Error) => console.warn('[forecast] resolve failed:', e.message))));
+  }
 }
 
 // Per-asset accuracy over the last 30 days of resolved forecasts.
