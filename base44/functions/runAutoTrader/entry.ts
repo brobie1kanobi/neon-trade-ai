@@ -397,10 +397,13 @@ async function releaseLock(base44, runId, status, stats) {
  * The user's gain_margin is never exceeded. Stop-loss is always the user's.
  * A 1% floor keeps the TP above round-trip fees.
  */
-// The TP is ALWAYS the user's configured gain margin. The AI forecast is a
-// short-horizon (≈4h) price estimate, not a profit target — using it here
-// shrank every TP to the old 2% floor.
-function getUserMargins(defaultGainMargin, defaultLossMargin, _predictedGainPct) {
+// TP = the AI's forecast move, capped at the user's gain margin (the max).
+// No artificial floor: the forecast itself sets the target.
+function getUserMargins(defaultGainMargin, defaultLossMargin, predictedGainPct) {
+  const predicted = Number(predictedGainPct || 0);
+  if (predicted > 0 && predicted < defaultGainMargin) {
+    return { gainMargin: predicted, lossMargin: defaultLossMargin, source: 'ai_predicted_move' };
+  }
   return { gainMargin: defaultGainMargin, lossMargin: defaultLossMargin, source: 'user_settings' };
 }
 
