@@ -397,14 +397,40 @@ async function releaseLock(base44, runId, status, stats) {
  * The user's gain_margin is never exceeded. Stop-loss is always the user's.
  * A 1% floor keeps the TP above round-trip fees.
  */
-// TP = the AI's forecast move, capped at the user's gain margin (the max).
-// No artificial floor: the forecast itself sets the target.
-function getUserMargins(defaultGainMargin, defaultLossMargin, predictedGainPct) {
+// TP = the AI's forecast move, capped at the user's gain margin (the max),
+// and never below this asset's round-trip Kraken fees (minFeePct).
+function getUserMargins(defaultGainMargin, defaultLossMargin, predictedGainPct, minFeePct = 0) {
   const predicted = Number(predictedGainPct || 0);
   if (predicted > 0 && predicted < defaultGainMargin) {
-    return { gainMargin: predicted, lossMargin: defaultLossMargin, source: 'ai_predicted_move' };
+    const gainMargin = Math.min(defaultGainMargin, Math.max(predicted, minFeePct));
+    return { gainMargin: Math.round(gainMargin * 100) / 100, lossMargin: defaultLossMargin, source: gainMargin > predicted ? 'fee_floor' : 'ai_predicted_move' };
   }
   return { gainMargin: defaultGainMargin, lossMargin: defaultLossMargin, source: 'user_settings' };
+}
+
+// Kraken's published starting-tier fees — used only if the account's real
+// per-pair fees can't be read.
+const KRAKEN_DEFAULT_FEES = { taker: 0.80, maker: 0.40 }; // matches this account's current tier
+const FEE_PROFIT_BUFFER = 0.1; // % above break-even so the exit is actually profitable
+
+// Per-asset minimum TP: market buy (taker) + limit TP sell (maker) + buffer.
+async function loadFeeFloors(base44, symbols, isSimMode) {
+  const pairs = symbols.map(s => KRAKEN_PAIR_MAP[s]).filter(Boolean);
+  let fees = {};
+  if (!isSimMode && pairs.length) {
+    try {
+      const res = await base44.functions.invoke('krakenApi', { action: 'getTradeFees', payload: { pairs: pairs.join(',') } });
+      fees = res?.data?.fees || {};
+    } catch (_e) {}
+  }
+  const out = {};
+  for (const s of symbols) {
+    const f = fees[KRAKEN_PAIR_MAP[s]] || {};
+    const taker = Number.isFinite(f.taker) ? f.taker : KRAKEN_DEFAULT_FEES.taker;
+    const maker = Number.isFinite(f.maker) ? f.maker : KRAKEN_DEFAULT_FEES.maker;
+    out[s] = { minPct: Math.round((taker + maker + FEE_PROFIT_BUFFER) * 100) / 100, taker, maker, source: f.taker != null ? 'kraken_account' : 'kraken_default_schedule' };
+  }
+  return out;
 }
 
 /**
@@ -1273,6 +1299,9 @@ Deno.serve(async (req) => {
       log('Could not build portfolio state', { error: e.message });
     }
 
+    const feeFloors = await loadFeeFloors(base44, eligibleProspects.slice(0, 4).map(p => String(p.symbol || '').toUpperCase()), isSimMode);
+    log('Per-asset fee floors for TP', feeFloors);
+
     // Process each eligible prospect
     // Up to 4 orders per run (was 2). shouldStop() still guards the time budget,
     // so a slow run simply stops early instead of overrunning.
@@ -1292,7 +1321,7 @@ Deno.serve(async (req) => {
       // TP margin: AI predicted move when smaller than the user's gain margin,
       // otherwise the user's configured margin (hard ceiling). SL always user's.
       const sigForMargins = signalMap.get(sym);
-      const margins = getUserMargins(defaultGainMargin, defaultLossMargin, sigForMargins?.predicted_gain_pct);
+      const margins = getUserMargins(defaultGainMargin, defaultLossMargin, sigForMargins?.predicted_gain_pct, feeFloors[sym]?.minPct || 0);
       const gainMargin = margins.gainMargin;
       const lossMargin = margins.lossMargin;
       const trailingMargin = defaultTrailingMargin;

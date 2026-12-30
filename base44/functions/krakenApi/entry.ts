@@ -195,7 +195,8 @@ const SHARED_TTL = {
   getBalance: 30000,
   getOpenOrders: 20000,
   getTradesHistory: 300000,
-  getLedgers: 900000 // deposits/withdrawals rarely change
+  getLedgers: 900000, // deposits/withdrawals rarely change
+  getTradeFees: 6 * 60 * 60 * 1000 // fee tier changes at most with 30-day volume
 };
 const LOCKOUT_KEY = 'kraken:lockout';
 // Kraken rate limits are per API key, so the Trade key gets its own cooldown —
@@ -414,6 +415,21 @@ Deno.serve(async (req) => {
       const entries = Object.entries(result.result?.ledger || {}).map(([id, e]) => ({ id, ...e }));
       const out = { success: true, entries, count: result.result?.count || entries.length };
       await setCached('getLedgers', out);
+      return Response.json(out, { status: 200 });
+    }
+
+    // Per-pair taker/maker fee % for THIS account (Kraken TradeVolume).
+    if (action === 'getTradeFees') {
+      const pairs = String(payload?.pairs || '').split(',').map(p => p.trim()).filter(Boolean);
+      if (!pairs.length) return Response.json({ success: false, error: 'Missing pairs' }, { status: 200 });
+      const { apiKey, apiSecret } = credsFor('getTradeFees');
+      await getLimiter(user.email, 'balance').remove(2);
+      const result = await kcall(apiKey, apiSecret, '/0/private/TradeVolume', { pair: pairs.join(',') });
+      const fees = {};
+      for (const [pair, f] of Object.entries(result.result?.fees || {})) fees[pair] = { taker: parseFloat(f?.fee) };
+      for (const [pair, f] of Object.entries(result.result?.fees_maker || {})) fees[pair] = { ...(fees[pair] || {}), maker: parseFloat(f?.fee) };
+      const out = { success: true, fees, fetched_at: new Date().toISOString() };
+      await setCached('getTradeFees', out);
       return Response.json(out, { status: 200 });
     }
 
